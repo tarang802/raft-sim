@@ -1,0 +1,209 @@
+package sim
+
+import (
+	"fmt"
+
+	"github.com/tarang802/raft-sim/raft"
+)
+
+// Violation is a broken safety property. The simulation stops at the first one.
+type Violation struct {
+	Invariant string
+	At        int64
+	Detail    string
+}
+
+func (v *Violation) Error() string {
+	return fmt.Sprintf("%s violated at %.3fms: %s", v.Invariant, float64(v.At)/1000, v.Detail)
+}
+
+const (
+	InvElectionSafety     = "election safety"
+	InvLeaderAppendOnly   = "leader append-only"
+	InvLogMatching        = "log matching"
+	InvLeaderCompleteness = "leader completeness"
+	InvStateMachineSafety = "state machine safety"
+	InvLinearizability    = "linearizability"
+)
+
+// mirror tracks one node's log as its disk writes are issued: entry terms,
+// plus a hash chain so two logs' prefixes compare in O(1).
+type mirror struct {
+	terms []uint64
+	chain []uint64
+}
+
+func (m *mirror) len() uint64 { return uint64(len(m.terms)) }
+
+func (m *mirror) truncate(from uint64) {
+	m.terms, m.chain = m.terms[:from-1], m.chain[:from-1]
+}
+
+func (m *mirror) append(entries []raft.Entry) {
+	for _, e := range entries {
+		prev := uint64(fnvOffset)
+		if len(m.chain) > 0 {
+			prev = m.chain[len(m.chain)-1]
+		}
+		m.terms = append(m.terms, e.Term)
+		m.chain = append(m.chain, fnvMix(prev, entryHash(e)))
+	}
+}
+
+func entryHash(e raft.Entry) uint64 {
+	h := fnvMix(fnvMix(fnvOffset, e.Term), e.Index)
+	for _, c := range e.Data {
+		h = fnvMix(h, uint64(c))
+	}
+	return h
+}
+
+// checker verifies Raft's safety properties (Figure 3) as the simulation runs.
+// Each check is incremental, so all of them run after every simulated step.
+type checker struct {
+	logs      []mirror               // by node id - 1
+	leaders   map[uint64]raft.NodeID // term -> the node that led it
+	committed []uint64               // hash chain of the committed prefix, as first made durable
+	applied   []uint64               // entry hash applied at each index
+	err       *Violation
+}
+
+func newChecker(nodes int) *checker {
+	return &checker{logs: make([]mirror, nodes), leaders: map[uint64]raft.NodeID{}}
+}
+
+func (c *checker) fail(at int64, invariant, format string, args ...any) {
+	if c.err == nil {
+		c.err = &Violation{Invariant: invariant, At: at, Detail: fmt.Sprintf(format, args...)}
+	}
+}
+
+// afterStep checks election safety and, for each newly seen leader, leader completeness.
+func (c *checker) afterStep(s *Sim) {
+	for _, h := range s.hosts {
+		if !h.alive || h.core.Role() != raft.Leader {
+			continue
+		}
+		term := h.core.Term()
+		other, seen := c.leaders[term]
+		if seen {
+			if other != h.id {
+				c.fail(s.now, InvElectionSafety, "n%d and n%d both lead term %d", other, h.id, term)
+			}
+			continue
+		}
+		c.leaders[term] = h.id
+		if n := uint64(len(c.committed)); n > 0 {
+			m := &c.logs[h.id-1]
+			if m.len() < n || m.chain[n-1] != c.committed[n-1] {
+				c.fail(s.now, InvLeaderCompleteness,
+					"n%d leads term %d but its log (len %d) lacks the committed prefix (len %d)", h.id, term, m.len(), n)
+			}
+		}
+	}
+}
+
+// onPersist mirrors disk writes as they are issued and checks that leaders
+// only append and that logs still match pairwise.
+func (c *checker) onPersist(s *Sim, h *host, ops []raft.DiskOp) {
+	m := &c.logs[h.id-1]
+	leader := h.core.Role() == raft.Leader
+	changed := uint64(0)
+	for _, op := range ops {
+		switch op.Type {
+		case raft.OpTruncate:
+			if leader {
+				c.fail(s.now, InvLeaderAppendOnly, "leader n%d deleted entries from index %d", h.id, op.From)
+			}
+			m.truncate(op.From)
+			changed = minNonZero(changed, op.From)
+		case raft.OpAppend:
+			first := op.Entries[0].Index
+			if first != m.len()+1 {
+				c.fail(s.now, InvLeaderAppendOnly, "n%d wrote index %d over a log of length %d", h.id, first, m.len())
+				return
+			}
+			m.append(op.Entries)
+			changed = minNonZero(changed, first)
+		}
+	}
+	if changed > 0 {
+		c.checkLogMatching(s, h.id, changed)
+	}
+}
+
+// onCrash rewinds the mirror to what actually reached the disk.
+func (c *checker) onCrash(s *Sim, h *host) {
+	c.logs[h.id-1] = mirror{}
+	c.logs[h.id-1].append(h.disk.durable.Log)
+	c.checkLogMatching(s, h.id, 1)
+}
+
+// checkLogMatching compares node x, whose log changed from index `from`,
+// with every other node: wherever two logs hold the same term at the same
+// index, their prefixes up to it must be identical. Only the highest such
+// index needs checking, since equal chains there imply equal prefixes.
+func (c *checker) checkLogMatching(s *Sim, x raft.NodeID, from uint64) {
+	a := &c.logs[x-1]
+	for y := range c.logs {
+		if raft.NodeID(y+1) == x {
+			continue
+		}
+		b := &c.logs[y]
+		for i := min(a.len(), b.len()); i >= from && i > 0; i-- {
+			if a.terms[i-1] == b.terms[i-1] {
+				if a.chain[i-1] != b.chain[i-1] {
+					c.fail(s.now, InvLogMatching, "n%d and n%d both hold term %d at index %d but differ before it", x, y+1, a.terms[i-1], i)
+				}
+				break
+			}
+		}
+	}
+}
+
+// onCommit runs when an output carrying commit index ci becomes durable.
+func (c *checker) onCommit(s *Sim, h *host, ci uint64) {
+	if ci == 0 {
+		return
+	}
+	m := &c.logs[h.id-1]
+	if ci > m.len() {
+		c.fail(s.now, InvStateMachineSafety, "n%d committed index %d but its log has only %d entries", h.id, ci, m.len())
+		return
+	}
+	n := uint64(len(c.committed))
+	if ci <= n {
+		if m.chain[ci-1] != c.committed[ci-1] {
+			c.fail(s.now, InvStateMachineSafety, "n%d committed a different entry at index %d", h.id, ci)
+		}
+		return
+	}
+	if n > 0 && m.chain[n-1] != c.committed[n-1] {
+		c.fail(s.now, InvStateMachineSafety, "n%d committed index %d over a different committed prefix", h.id, ci)
+		return
+	}
+	c.committed = append(c.committed, m.chain[n:ci]...)
+}
+
+func (c *checker) onApply(s *Sim, h *host, entries []raft.Entry) {
+	for _, e := range entries {
+		hsh := entryHash(e)
+		switch {
+		case e.Index <= uint64(len(c.applied)):
+			if c.applied[e.Index-1] != hsh {
+				c.fail(s.now, InvStateMachineSafety, "n%d applied a different entry at index %d (term %d)", h.id, e.Index, e.Term)
+			}
+		case e.Index == uint64(len(c.applied))+1:
+			c.applied = append(c.applied, hsh)
+		default:
+			c.fail(s.now, InvStateMachineSafety, "n%d applied index %d before index %d", h.id, e.Index, len(c.applied)+1)
+		}
+	}
+}
+
+func minNonZero(a, b uint64) uint64 {
+	if a == 0 || b < a {
+		return b
+	}
+	return a
+}
