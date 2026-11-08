@@ -1,0 +1,84 @@
+bug: late-vote-persist
+seed: 60
+violation: election safety violated at 3017.993ms: n2 and n3 both lead term 3
+
+  1792.713ms propose   n1 t0 accepted=false idx=0 c1#2
+  1796.003ms crash     n3 t2
+  1798.811ms propose   n1 t0 accepted=false idx=0 c3#2
+  1807.234ms propose   n2 t0 accepted=false idx=0 c3#2
+  1819.135ms propose   n1 t0 accepted=false idx=0 c3#2
+  1832.529ms crash     n1 t2
+  1849.103ms restart   n1 t2
+  1850.643ms timeout   n2 t2
+  1859.063ms deliver   n2->n1 Vote t3 last=0
+  1866.106ms deliver   n1->n2 VoteResp t3 ok=true idx=0
+  1866.106ms leader    n2 t3
+  1878.606ms crash     n1 t3
+  1889.304ms propose   n2 t3 accepted=true idx=2 c4#2
+  1918.106ms propose   n2 t3 accepted=true idx=3 c2#2
+  1939.164ms propose   n2 t3 accepted=true idx=4 c3#2
+  1983.879ms crash     n2 t3
+  2002.352ms restart   n1 t3
+  2008.761ms propose   n1 t0 accepted=false idx=0 c1#2
+  2048.074ms crash     n1 t3
+  2075.681ms client    [1051.651, ...] c4#2 get(c) -> unknown
+  2100.761ms restart   n2 t3
+  2101.589ms client    [1082.045, ...] c2#2 put(c, 2.2) -> unknown
+  2113.896ms client    [1057.716, ...] c1#2 get(b) -> unknown
+  2123.493ms client    [1079.414, ...] c3#2 cas(b,  -> 3.2) -> unknown
+  2126.351ms propose   n2 t0 accepted=false idx=0 c1#3
+  2137.305ms propose   n2 t0 accepted=false idx=0 c3#3
+  2154.894ms crash     n2 t3
+  2202.607ms restart   n1 t3
+  2217.912ms crash     n1 t3
+  2245.560ms restart   n2 t3
+  2250.780ms propose   n2 t0 accepted=false idx=0 c3#3
+  2287.569ms restart   n3 t2
+  2293.797ms restart   n1 t3
+  2311.552ms propose   n1 t0 accepted=false idx=0 c2#3
+  2324.650ms propose   n2 t0 accepted=false idx=0 c2#3
+  2332.758ms propose   n3 t0 accepted=false idx=0 c2#3
+  2333.352ms crash     n2 t3
+  2348.016ms propose   n3 t0 accepted=false idx=0 c1#3
+  2352.500ms propose   n1 t0 accepted=false idx=0 c2#3
+  2352.871ms crash     n1 t3
+  2368.805ms propose   n3 t0 accepted=false idx=0 c2#3
+  2390.919ms crash     n3 t2
+  2441.931ms restart   n2 t3
+  2493.024ms restart   n1 t3
+  2510.706ms restart   n3 t2
+  2525.918ms crash     n1 t3
+  2564.743ms propose   n3 t0 accepted=false idx=0 c3#3
+  2566.808ms propose   n2 t0 accepted=false idx=0 c1#3
+  2571.963ms restart   n1 t3
+  2576.851ms propose   n1 t0 accepted=false idx=0 c1#3
+  2580.123ms propose   n1 t0 accepted=false idx=0 c3#3
+  2581.911ms crash     n2 t3
+  2585.977ms propose   n1 t0 accepted=false idx=0 c4#3
+  2588.009ms propose   n3 t0 accepted=false idx=0 c2#3
+  2652.754ms crash     n3 t2
+  2683.886ms propose   n1 t0 accepted=false idx=0 c1#3
+  2725.959ms crash     n1 t3
+  2745.200ms partition [[2] [1 3]]
+  2787.355ms heal     
+  2798.853ms restart   n2 t3
+  2803.589ms propose   n2 t0 accepted=false idx=0 c2#3
+  2835.656ms restart   n3 t2
+  2890.608ms propose   n3 t0 accepted=false idx=0 c3#3
+  2891.567ms propose   n3 t0 accepted=false idx=0 c4#3
+  2895.585ms crash     n2 t3
+  2899.292ms propose   n3 t0 accepted=false idx=0 c1#3
+  2948.861ms restart   n2 t3
+  2983.160ms restart   n1 t3
+  2998.573ms propose   n3 t0 accepted=false idx=0 c3#3
+  2999.923ms propose   n1 t0 accepted=false idx=0 c4#3
+  3000.342ms timeout   n3 t2
+  3006.737ms propose   n1 t0 accepted=false idx=0 c3#3
+  3007.572ms propose   n2 t0 accepted=false idx=0 c4#3
+  3012.460ms deliver   n3->n1 Vote t3 last=0
+  3013.336ms deliver   n3->n2 Vote t3 last=0
+  3014.837ms propose   n2 t0 accepted=false idx=0 c3#3
+  3017.247ms propose   n1 t0 accepted=false idx=0 c1#3
+  3017.993ms deliver   n1->n3 VoteResp t3 ok=true idx=0
+  3017.993ms leader    n3 t3
+  3017.993ms VIOLATION election safety violated at 3017.993ms: n2 and n3 both lead term 3

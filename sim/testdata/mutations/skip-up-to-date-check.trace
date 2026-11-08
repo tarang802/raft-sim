@@ -1,0 +1,84 @@
+bug: skip-up-to-date-check
+seed: 1
+violation: leader completeness violated at 848.620ms: n1 leads term 3 but its log (len 21) lacks the prefix (len 63) committed before it
+
+   722.902ms propose   n2 t1 accepted=true idx=60 c4#16
+   723.028ms deliver   n2->n4 App t1 prev=58 entries=1
+   723.028ms commit    n4 t1 commit=58
+   724.015ms deliver   n4->n2 AppResp t1 ok=true idx=59
+   724.015ms commit    n2 t1 commit=59
+   724.245ms deliver   n5->n2 AppResp t1 ok=true idx=59
+   724.308ms deliver   n2->n4 App t1 prev=56 entries=3
+   725.435ms client    [697.800, 725.435] c2#19 put(b, 2.19) -> {Value: Found:false OK:true}
+   725.838ms client    [686.583, 725.838] c1#11 get(c) -> {Value:3.8 Found:true OK:false}
+   725.929ms client    [701.621, 725.929] c3#12 put(b, 3.12) -> {Value: Found:false OK:true}
+   730.465ms deliver   n4->n2 AppResp t1 ok=true idx=59
+   730.489ms deliver   n2->n5 App t1 prev=59 entries=1
+   730.625ms deliver   n2->n4 App t1 prev=59 entries=1
+   730.807ms commit    n5 t1 commit=58
+   732.175ms commit    n4 t1 commit=59
+   732.878ms deliver   n4->n2 AppResp t1 ok=true idx=59
+   733.211ms deliver   n4->n2 AppResp t1 ok=true idx=60
+   733.314ms deliver   n5->n2 AppResp t1 ok=true idx=60
+   733.314ms commit    n2 t1 commit=60
+   733.459ms deliver   n2->n5 App t1 prev=59 entries=1
+   733.459ms commit    n5 t1 commit=59
+   735.075ms deliver   n5->n2 AppResp t1 ok=true idx=60
+   735.169ms propose   n2 t1 accepted=true idx=61 c3#13
+   736.465ms propose   n2 t1 accepted=true idx=62 c1#12
+   736.725ms deliver   n2->n4 App t1 prev=59 entries=1
+   738.314ms propose   n2 t1 accepted=true idx=63 c2#20
+   739.385ms deliver   n2->n4 App t1 prev=60 entries=1
+   740.962ms client    [714.198, 740.962] c4#16 get(a) -> {Value:2.13 Found:true OK:false}
+   741.240ms deliver   n2->n4 App t1 prev=59 entries=1
+   741.311ms commit    n4 t1 commit=60
+   741.881ms deliver   n2->n5 App t1 prev=60 entries=1
+   743.859ms commit    n5 t1 commit=60
+   745.060ms deliver   n2->n5 App t1 prev=60 entries=2
+   746.106ms deliver   n4->n2 AppResp t1 ok=true idx=60
+   746.124ms deliver   n4->n2 AppResp t1 ok=true idx=60
+   746.945ms deliver   n5->n2 AppResp t1 ok=true idx=61
+   747.952ms deliver   n5->n2 AppResp t1 ok=true idx=62
+   748.166ms deliver   n4->n2 AppResp t1 ok=true idx=61
+   748.166ms commit    n2 t1 commit=61
+   748.322ms deliver   n2->n4 App t1 prev=60 entries=3
+   749.274ms deliver   n2->n4 App t1 prev=60 entries=3
+   750.602ms deliver   n2->n5 App t1 prev=62 entries=1
+   752.736ms deliver   n2->n4 App t1 prev=61 entries=2
+   752.736ms commit    n4 t1 commit=61
+   753.255ms client    [728.014, 753.255] c3#13 get(b) -> {Value:3.12 Found:true OK:false}
+   754.065ms deliver   n2->n5 App t1 prev=61 entries=2
+   754.467ms deliver   n5->n2 AppResp t1 ok=true idx=63
+   756.267ms deliver   n4->n2 AppResp t1 ok=true idx=63
+   756.267ms commit    n2 t1 commit=63
+   757.862ms deliver   n5->n2 AppResp t1 ok=true idx=63
+   759.135ms deliver   n4->n2 AppResp t1 ok=true idx=63
+   761.504ms client    [726.921, 761.504] c2#20 put(c, 2.20) -> {Value: Found:false OK:true}
+   762.677ms deliver   n4->n2 AppResp t1 ok=true idx=63
+   763.900ms client    [728.325, 763.900] c1#12 put(c, 1.12) -> {Value: Found:false OK:true}
+   764.053ms propose   n2 t1 accepted=true idx=64 c3#14
+   766.912ms deliver   n2->n1 App t1 prev=20 entries=44
+   767.870ms deliver   n2->n4 App t1 prev=63 entries=1
+   768.390ms commit    n4 t1 commit=63
+   770.021ms deliver   n2->n5 App t1 prev=63 entries=1
+   770.584ms propose   n2 t1 accepted=true idx=65 c2#21
+   770.885ms commit    n5 t1 commit=63
+   770.981ms deliver   n2->n4 App t1 prev=63 entries=1
+   772.870ms deliver   n2->n5 App t1 prev=63 entries=1
+   773.340ms deliver   n2->n4 App t1 prev=63 entries=1
+   774.078ms propose   n2 t1 accepted=true idx=66 c1#13
+   775.271ms deliver   n1->n2 AppResp t2 ok=false idx=0
+   776.216ms deliver   n5->n2 AppResp t1 ok=true idx=64
+   776.656ms deliver   n4->n2 AppResp t1 ok=true idx=64
+   778.227ms deliver   n5->n2 AppResp t1 ok=true idx=64
+   778.371ms deliver   n5->n2 AppResp t1 ok=true idx=64
+   780.062ms deliver   n4->n2 AppResp t1 ok=true idx=64
+   833.737ms timeout   n1 t2
+   838.059ms deliver   n1->n2 Vote t3 last=20
+   839.675ms deliver   n1->n5 Vote t3 last=20
+   842.871ms deliver   n2->n1 VoteResp t3 ok=true idx=0
+   844.212ms deliver   n1->n4 Vote t3 last=20
+   847.862ms propose   n4 t0 accepted=false idx=0 c4#17
+   848.620ms deliver   n5->n1 VoteResp t3 ok=true idx=0
+   848.620ms leader    n1 t3
+   848.620ms VIOLATION leader completeness violated at 848.620ms: n1 leads term 3 but its log (len 21) lacks the prefix (len 63) committed before it
