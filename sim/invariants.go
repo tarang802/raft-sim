@@ -67,8 +67,8 @@ type checker struct {
 	// commitTerm[i] bounds from above the term in which index i+1 was
 	// committed: the lowest term of any node seen committing it.
 	commitTerm []uint64
-	applied   []uint64               // entry hash applied at each index
-	err       *Violation
+	applied    []uint64 // entry hash applied at each index
+	err        *Violation
 }
 
 func newChecker(nodes int) *checker {
