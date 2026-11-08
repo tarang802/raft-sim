@@ -64,6 +64,9 @@ type checker struct {
 	logs      []mirror               // by node id - 1
 	leaders   map[uint64]raft.NodeID // term -> the node that led it
 	committed []uint64               // hash chain of the committed prefix, as first made durable
+	// commitTerm[i] bounds from above the term in which index i+1 was
+	// committed: the lowest term of any node seen committing it.
+	commitTerm []uint64
 	applied   []uint64               // entry hash applied at each index
 	err       *Violation
 }
@@ -93,11 +96,18 @@ func (c *checker) afterStep(s *Sim) {
 			continue
 		}
 		c.leaders[term] = h.id
-		if n := uint64(len(c.committed)); n > 0 {
+		// Leader completeness covers entries committed in earlier terms only:
+		// a leader of a stale term (say, one that was paused mid-election)
+		// need not hold what a later term committed.
+		n := uint64(len(c.committed))
+		for n > 0 && c.commitTerm[n-1] >= term {
+			n--
+		}
+		if n > 0 {
 			m := &c.logs[h.id-1]
 			if m.len() < n || m.chain[n-1] != c.committed[n-1] {
 				c.fail(s.now, InvLeaderCompleteness,
-					"n%d leads term %d but its log (len %d) lacks the committed prefix (len %d)", h.id, term, m.len(), n)
+					"n%d leads term %d but its log (len %d) lacks the prefix (len %d) committed before it", h.id, term, m.len(), n)
 			}
 		}
 	}
@@ -171,18 +181,26 @@ func (c *checker) onCommit(s *Sim, h *host, ci uint64) {
 		c.fail(s.now, InvStateMachineSafety, "n%d committed index %d but its log has only %d entries", h.id, ci, m.len())
 		return
 	}
+	term := h.core.Term()
 	n := uint64(len(c.committed))
 	if ci <= n {
 		if m.chain[ci-1] != c.committed[ci-1] {
 			c.fail(s.now, InvStateMachineSafety, "n%d committed a different entry at index %d", h.id, ci)
 		}
-		return
+	} else {
+		if n > 0 && m.chain[n-1] != c.committed[n-1] {
+			c.fail(s.now, InvStateMachineSafety, "n%d committed index %d over a different committed prefix", h.id, ci)
+			return
+		}
+		c.committed = append(c.committed, m.chain[n:ci]...)
+		for range m.chain[n:ci] {
+			c.commitTerm = append(c.commitTerm, term)
+		}
 	}
-	if n > 0 && m.chain[n-1] != c.committed[n-1] {
-		c.fail(s.now, InvStateMachineSafety, "n%d committed index %d over a different committed prefix", h.id, ci)
-		return
+	// Commit terms rise with the index, so only a tail can exceed this one.
+	for i := int(ci) - 1; i >= 0 && c.commitTerm[i] > term; i-- {
+		c.commitTerm[i] = term
 	}
-	c.committed = append(c.committed, m.chain[n:ci]...)
 }
 
 func (c *checker) onApply(s *Sim, h *host, entries []raft.Entry) {
