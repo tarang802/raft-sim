@@ -230,7 +230,12 @@ func (cs *clientSet) onProposal(s *Sim, h *host, req request, p *raft.ProposalRe
 			c.target = cs.otherNode(s, c.target)
 		}
 		c.attempt++ // void this attempt's timeout
-		s.At(s.now+2*Millisecond, func() { cs.try(s, c) })
+		op, attempt := c.op, c.attempt
+		s.At(s.now+2*Millisecond, func() {
+			if c.op == op && c.attempt == attempt { // a reply may have finished the op meanwhile
+				cs.try(s, c)
+			}
+		})
 	})
 }
 
