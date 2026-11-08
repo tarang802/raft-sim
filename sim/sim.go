@@ -74,6 +74,7 @@ type host struct {
 	incarnation   int  // bumped on crash; work scheduled before then is void
 	electionGen   int  // bumped on each timer reset; older timers are void
 	diskBusyUntil Time // when the last queued disk batch becomes durable
+	inflight      int  // outputs waiting to complete; they complete in order
 
 	applied   []raft.Entry
 	kv        *kvHost
@@ -154,6 +155,7 @@ func (s *Sim) boot(h *host, peers []raft.NodeID) {
 	h.applied = nil
 	h.kv = newKVHost()
 	h.diskBusyUntil = s.now
+	h.inflight = 0
 	s.step(h, raft.Event{Type: raft.EvRestart, State: h.disk.Load()})
 }
 
@@ -295,11 +297,17 @@ func (s *Sim) handle(h *host, out raft.Output) {
 		}
 		s.complete(h, out, req)
 	}
-	if done == s.now && !synced {
+	// Skip the queue only when nothing is ahead in it: an output scheduled
+	// for this very instant must still complete first.
+	if done == s.now && !synced && h.inflight == 0 {
 		complete()
 		return
 	}
-	s.At(done, s.onNode(h, h.incarnation, complete))
+	h.inflight++
+	s.At(done, s.onNode(h, h.incarnation, func() {
+		h.inflight--
+		complete()
+	}))
 }
 
 // complete runs once an output's writes are durable.
