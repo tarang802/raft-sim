@@ -1,64 +1,125 @@
 # raft-sim
 
-A deterministic simulator for the Raft consensus algorithm. It runs a whole cluster on a virtual clock over a network that loses, duplicates, reorders and partitions messages, crashes and restarts nodes at random, and checks Raft's safety properties the whole time. Every run is reproducible from its seed.
+Raft consensus written as a pure state machine, plus the machinery that proves it correct:
 
-No dependencies beyond the Python 3.10+ standard library.
+- a deterministic simulator with a virtual clock, a faulty virtual network and virtual disks
+- a replicated key-value store with client sessions
+- clients that record everything they do
+- a linearizability checker
+- four classic Raft bugs that can be switched back on, which the harness must catch
+
+Go 1.22+, standard library only.
+
+Consensus code tends to look right and then fail only under a rare interleaving of crashes, partitions and delays. Here, any failure replays exactly from its seed, and the mutation suite proves the tests would notice a real bug.
 
 ```bash
-pip install -e ".[dev]"
-raft-sim run --seed 1 --chaos --drop 0.05
-raft-sim fuzz --chaos --drop 0.1 --dup 0.05 --seeds 1000
+go test ./...                                    # 2,000 fuzz seeds plus everything below
+go run ./cmd/raft-sim demo                       # the stale-leader walkthrough
+go run ./cmd/raft-sim run -seed 7                # one seed: trace, stats, linearizability
+go run ./cmd/raft-sim fuzz -seeds 10000          # many seeds; prints any that fail
+go run ./cmd/raft-sim hunt -bug no-truncate      # seeds until a seeded bug is caught
+go run ./cmd/raft-sim run -seed 96 -scenario figure8 -bug commit-prior-term   # replay a catch
 ```
 
-## What it implements
+## Example
 
-Section 5 of the [Raft paper](https://raft.github.io/raft.pdf):
+Five nodes elect a leader. The leader is cut off from the other four and keeps accepting writes it can never commit. The majority elects a new leader and commits other writes. The old leader rejoins and must discard its uncommitted entries. Then the checker confirms that every client saw a linearizable history:
 
-- Leader election with randomized timeouts and the "log is at least as up to date" vote restriction
-- Log replication with consistency checks, conflict truncation, and a hint that skips a whole conflicting term per round trip
-- Commitment by majority, restricted to entries from the leader's current term; new leaders append a no-op so earlier entries can commit
-- Persistent state (`current_term`, `voted_for`, `log`) that survives crashes, and volatile state that doesn't
+```
+$ go run ./cmd/raft-sim demo
+...
+n4 (term 1) was isolated and appended 14 entries it could not commit; n2 took over;
+after healing, 0 of them survive anywhere; history linearizable (376 ops, 396 steps, 2ms)
+```
 
-Not implemented: snapshots/log compaction, membership changes, and client sessions (exactly-once semantics).
+Switch a bug back on and the harness fails on a specific seed. Replaying that seed reproduces the failure exactly, down to the trace hash:
 
-## What it checks
+```
+$ go run ./cmd/raft-sim run -seed 96 -scenario figure8 -bug commit-prior-term
+...
+  2248.156ms leader    n1 t12
+  2248.156ms VIOLATION leader completeness violated at 2248.156ms: n1 leads term 12 but
+             its log (len 49) lacks the prefix (len 30) committed before it
+seed 96, scenario figure8, bugs commit-prior-term: 2248ms simulated, 1143 steps, trace hash f87edc0e7d3ac1bd
+```
 
-`InvariantChecker` checks these as events happen and raises `InvariantViolation` at the first breach:
+## Architecture
 
-| Invariant | Checked |
+```
++------------------------ deterministic simulator (one seed) -------------------------+
+| virtual clock | virtual network: latency, drop, duplicate, reorder, partition        |
+| virtual disk per node: writes not yet synced are lost when the node crashes          |
+| node 1..n: raft.Node (pure Step) + kv.Store state machine                            |
+| clients (put / get / cas) --> history --> lincheck (per key, memoized)               |
+| nemesis: partitions, leader isolation, crashes, restarts, pauses, all from the seed  |
+| checker: five Raft invariants after every simulated step                             |
++--------------------------------------------------------------------------------------+
+```
+
+| Package | What it is |
 |---|---|
-| Election safety: at most one leader per term | whenever a leader is elected |
-| Leader completeness: a new leader holds every committed entry | whenever a leader is elected |
-| Commit safety: an index is never committed with two different entries | on every commit |
-| State machine safety: no two nodes apply different entries at the same index | on every apply |
-| Log matching: same index and term means identical prefixes | every 10 virtual ms, across all node pairs |
+| [`raft`](raft) | The core. `Step(Event) Output` with no goroutines, clock, randomness or I/O. Events: message, election timeout, heartbeat, proposal, restart. Output: disk writes, messages, entries to apply, commit index, timer requests. |
+| [`kv`](kv) | Put, get and compare-and-set, with per-client sessions so a retried command applies once. |
+| [`lincheck`](lincheck) | Generic Wing & Gong / Lowe linearizability search with memoization and a step budget. |
+| [`sim`](sim) | Event queue ordered by (virtual time, sequence number), network, disks, pauses, clients, nemesis, invariant checker, scenarios, mutation suite. |
+| [`cmd/raft-sim`](cmd/raft-sim) | CLI: `run`, `fuzz`, `hunt`, `demo`, `experiments`. |
 
-The test suite plants three classic bugs and confirms the checker catches each one: votes that ignore log freshness, voting twice in one term, and the commit-by-count bug from Figure 8 of the paper. Figure 8 is replayed as a scripted scenario because random chaos almost never produces it.
+The simulator enforces **persist before send**. An output's messages, applied entries and client replies wait until its disk writes, and every write queued before them, are durable. A crash throws away pending writes along with everything waiting on them.
 
-## Library use
+## What is checked
 
-```python
-from raft_sim import Simulator, Config, Chaos, Workload
+After every simulated step:
 
-sim = Simulator(Config(nodes=5, drop_rate=0.05), seed=7)
-Workload(until=4000).install(sim)   # a client submitting commands to the leader
-Chaos(until=3000).install(sim)      # random crashes, restarts and partitions, then full repair
-sim.run(4000)
+| Invariant | How |
+|---|---|
+| At most one leader per term | term-to-leader map |
+| A leader never overwrites or deletes its own entries | disk operations issued while leading |
+| Log matching | hash chains over mirrored logs, checked incrementally when a log changes |
+| Leader completeness | a new leader of term T holds everything committed in terms below T |
+| State machine safety | every node applies the same entry at each index |
 
-print(sim.leader().id, sim.nodes[0].applied)
-for event in sim.events:
-    print(event)
-```
+After every run, the client history is split by key and checked for linearizability. Operations that timed out count as possibly taking effect at any point after their call.
 
-You can also script faults by hand: `sim.crash(i)`, `sim.restart(i)`, `sim.partition([0, 1], [2, 3, 4])`, `sim.heal()`, `sim.submit(cmd, via=i)`.
+## Guarantees, one test each
 
-## Layout
+| Guarantee | Test |
+|---|---|
+| The same seed produces an identical trace | `TestSameSeedSameTrace` |
+| Every invariant holds over thousands of seeds | `TestFuzzCorrectCore` (2,000 seeds by default; 10,000 verified with `-args -seeds=10000`) |
+| Histories are linearizable over those seeds | `TestFuzzCorrectCore` |
+| Each seeded bug is detected | `TestMutationsAreCaught`, `TestMutationRegressions` |
+| Retried client commands apply once | `TestRetriedCommandsApplyOnce`, `kv.TestRetriedCommandAppliesOnce` |
 
-```
-raft_sim/node.py        the Raft node
-raft_sim/sim.py         event loop, network, fault controls
-raft_sim/invariants.py  safety checks
-raft_sim/chaos.py       random fault schedule and client workload
-raft_sim/cli.py         `raft-sim run` and `raft-sim fuzz`
-tests/test_raft.py      behaviour, 150 chaos seeds, planted-bug tests
-```
+## Seeded bugs
+
+| Bug (`-bug`) | What it breaks | Caught within | Committed seed | Caught as |
+|---|---|---|---|---|
+| `commit-prior-term` | commits earlier-term entries by counting replicas (Figure 8) | 500 seeds, `figure8` scenario | 96 | leader completeness |
+| `late-vote-persist` | replies to a candidate before persisting the vote | 500 seeds, `split-vote` scenario | 60 | election safety |
+| `skip-up-to-date-check` | votes without the "candidate's log is at least as up to date" check | 50 seeds, default | 1 | leader completeness |
+| `no-truncate` | keeps conflicting follower entries | 50 seeds, default | 2 | log matching |
+
+Each catching seed is committed in [`sim/testdata/mutations`](sim/testdata/mutations) with the trace leading up to the violation, and a regression test replays it. The two targeted scenarios are fuzzed against the correct core too, so a catch is never a false alarm.
+
+## Experiments
+
+[EXPERIMENTS.md](EXPERIMENTS.md) covers:
+
+- election convergence against timeout range
+- unavailability after a leader failure
+- messages per committed entry
+- commit latency against drop and duplicate rates
+- checker time against history length
+- seeds needed to detect each mutation
+
+Regenerate it with `go run ./cmd/raft-sim experiments`.
+
+## Decisions
+
+Every ambiguous decision is recorded in [docs/adr](docs/adr): the pure Step interface, persist-before-send ordering, mutations as configuration, the leader no-op, client semantics, the linearizability checker, how invariants are checked incrementally, and the targeted mutation scenarios.
+
+## Scope
+
+Implemented: leader election, log replication and persistence, from Figures 2 and 8 of the [Raft paper](https://raft.github.io/raft.pdf).
+
+Not implemented: membership changes, snapshots, real networking, pre-vote, read leases, batching beyond per-RPC entry limits, and throughput work.
