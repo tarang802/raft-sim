@@ -29,25 +29,31 @@ const (
 // mirror tracks one node's log as its disk writes are issued: entry terms,
 // plus a hash chain so two logs' prefixes compare in O(1).
 type mirror struct {
-	terms []uint64
-	chain []uint64
+	terms  []uint64
+	hashes []uint64 // each entry on its own
+	chain  []uint64
 }
 
 func (m *mirror) len() uint64 { return uint64(len(m.terms)) }
 
 func (m *mirror) truncate(from uint64) {
-	m.terms, m.chain = m.terms[:from-1], m.chain[:from-1]
+	m.terms, m.hashes, m.chain = m.terms[:from-1], m.hashes[:from-1], m.chain[:from-1]
 }
 
 func (m *mirror) append(entries []raft.Entry) {
 	for _, e := range entries {
-		prev := uint64(fnvOffset)
-		if len(m.chain) > 0 {
-			prev = m.chain[len(m.chain)-1]
-		}
-		m.terms = append(m.terms, e.Term)
-		m.chain = append(m.chain, fnvMix(prev, entryHash(e)))
+		m.push(e.Term, entryHash(e))
 	}
+}
+
+func (m *mirror) push(term, hash uint64) {
+	prev := uint64(fnvOffset)
+	if len(m.chain) > 0 {
+		prev = m.chain[len(m.chain)-1]
+	}
+	m.terms = append(m.terms, term)
+	m.hashes = append(m.hashes, hash)
+	m.chain = append(m.chain, fnvMix(prev, hash))
 }
 
 func entryHash(e raft.Entry) uint64 {
@@ -67,12 +73,16 @@ type checker struct {
 	// commitTerm[i] bounds from above the term in which index i+1 was
 	// committed: the lowest term of any node seen committing it.
 	commitTerm []uint64
-	applied    []uint64 // entry hash applied at each index
-	err        *Violation
+	// The committed entries themselves, to stand in for a log prefix that a
+	// snapshot replaced.
+	prefix    mirror
+	snapshots map[uint64]uint64 // index -> hash of the state machine there
+	applied   []uint64          // entry hash applied at each index
+	err       *Violation
 }
 
 func newChecker(nodes int) *checker {
-	return &checker{logs: make([]mirror, nodes), leaders: map[uint64]raft.NodeID{}}
+	return &checker{logs: make([]mirror, nodes), leaders: map[uint64]raft.NodeID{}, snapshots: map[uint64]uint64{}}
 }
 
 func (c *checker) fail(at int64, invariant, format string, args ...any) {
@@ -127,6 +137,11 @@ func (c *checker) onPersist(s *Sim, h *host, ops []raft.DiskOp) {
 			}
 			m.truncate(op.From)
 			changed = minNonZero(changed, op.From)
+		case raft.OpSnapshot:
+			if !c.installSnapshot(s, h, op) {
+				return
+			}
+			changed = 1
 		case raft.OpAppend:
 			first := op.Entries[0].Index
 			if first != m.len()+1 {
@@ -144,9 +159,49 @@ func (c *checker) onPersist(s *Sim, h *host, ops []raft.DiskOp) {
 
 // onCrash rewinds the mirror to what actually reached the disk.
 func (c *checker) onCrash(s *Sim, h *host) {
-	c.logs[h.id-1] = mirror{}
+	c.logs[h.id-1] = c.committedPrefix(h.disk.durable.Snapshot.Index)
 	c.logs[h.id-1].append(h.disk.durable.Log)
 	c.checkLogMatching(s, h.id, 1)
+}
+
+// committedPrefix is a fresh mirror of the first n committed entries.
+func (c *checker) committedPrefix(n uint64) mirror {
+	return mirror{
+		terms:  append([]uint64(nil), c.prefix.terms[:n]...),
+		hashes: append([]uint64(nil), c.prefix.hashes[:n]...),
+		chain:  append([]uint64(nil), c.prefix.chain[:n]...),
+	}
+}
+
+// installSnapshot mirrors OpSnapshot. The mirror never forgets entries: the
+// part a snapshot covers becomes the committed prefix it stands for.
+func (c *checker) installSnapshot(s *Sim, h *host, op raft.DiskOp) bool {
+	m, snap := &c.logs[h.id-1], op.Snapshot
+	if snap.Index > c.prefix.len() || c.prefix.terms[snap.Index-1] != snap.Term {
+		c.fail(s.now, InvStateMachineSafety, "n%d stored a snapshot at index %d term %d, which is not a committed entry", h.id, snap.Index, snap.Term)
+		return false
+	}
+	next := c.committedPrefix(snap.Index)
+	if op.Keep {
+		for i := snap.Index; i < m.len(); i++ {
+			next.push(m.terms[i], m.hashes[i])
+		}
+	}
+	*m = next
+	return true
+}
+
+// onSnapshot runs when a node serializes its state machine or resets it to a
+// snapshot: at a given index, every node must have the same state.
+func (c *checker) onSnapshot(s *Sim, h *host, index uint64, data []byte) {
+	hash := uint64(fnvOffset)
+	for _, b := range data {
+		hash = fnvMix(hash, uint64(b))
+	}
+	if known, ok := c.snapshots[index]; ok && known != hash {
+		c.fail(s.now, InvStateMachineSafety, "n%d has a different state machine at index %d", h.id, index)
+	}
+	c.snapshots[index] = hash
 }
 
 // checkLogMatching compares node x, whose log changed from index `from`,
@@ -193,6 +248,9 @@ func (c *checker) onCommit(s *Sim, h *host, ci uint64) {
 			return
 		}
 		c.committed = append(c.committed, m.chain[n:ci]...)
+		for i := n; i < ci; i++ {
+			c.prefix.push(m.terms[i], m.hashes[i])
+		}
 		for range m.chain[n:ci] {
 			c.commitTerm = append(c.commitTerm, term)
 		}

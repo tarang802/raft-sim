@@ -23,13 +23,14 @@ const (
 	TrHeal
 	TrClient
 	TrViolation
+	TrSnapshot
 )
 
 var traceKindNames = map[TraceKind]string{
 	TrDeliver: "deliver", TrDrop: "drop", TrTimeout: "timeout", TrPropose: "propose",
 	TrLeader: "leader", TrCommit: "commit", TrCrash: "crash", TrRestart: "restart",
 	TrPause: "pause", TrPartition: "partition", TrHeal: "heal", TrClient: "client",
-	TrViolation: "VIOLATION",
+	TrViolation: "VIOLATION", TrSnapshot: "snapshot",
 }
 
 // TraceEvent is one line of the trace. Fields are kept raw and formatted
@@ -58,6 +59,8 @@ func (e TraceEvent) String() string {
 			fmt.Fprintf(&b, " prev=%d entries=%d", e.Index, e.Count)
 		case raft.MsgAppResp, raft.MsgVoteResp:
 			fmt.Fprintf(&b, " ok=%v idx=%d", e.Ok, e.Index)
+		case raft.MsgSnap:
+			fmt.Fprintf(&b, " idx=%d", e.Index)
 		case raft.MsgVote:
 			fmt.Fprintf(&b, " last=%d", e.Index)
 		}
@@ -65,6 +68,8 @@ func (e TraceEvent) String() string {
 		fmt.Fprintf(&b, " n%d t%d", e.Node, e.Term)
 	case TrCommit:
 		fmt.Fprintf(&b, " n%d t%d commit=%d", e.Node, e.Term, e.Index)
+	case TrSnapshot:
+		fmt.Fprintf(&b, " n%d t%d idx=%d", e.Node, e.Term, e.Index)
 	case TrPropose:
 		fmt.Fprintf(&b, " n%d t%d accepted=%v idx=%d", e.Node, e.Term, e.Ok, e.Index)
 	case TrPause:

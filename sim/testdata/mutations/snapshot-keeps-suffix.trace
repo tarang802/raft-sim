@@ -1,0 +1,84 @@
+bug: snapshot-keeps-suffix
+seed: 13
+violation: log matching violated at 2325.037ms: n1 and n4 both hold term 3 at index 323 but differ before it
+
+  2231.147ms deliver   n2->n5 AppResp t4 ok=true idx=307
+  2233.042ms deliver   n5->n2 App t4 prev=307 entries=1
+  2233.423ms deliver   n3->n5 AppResp t4 ok=true idx=308
+  2237.739ms deliver   n5->n3 App t4 prev=307 entries=1
+  2239.246ms deliver   n2->n5 AppResp t4 ok=true idx=308
+  2239.246ms commit    n5 t4 commit=308
+  2241.190ms deliver   n3->n5 AppResp t4 ok=true idx=308
+  2241.697ms deliver   n2->n5 AppResp t4 ok=true idx=308
+  2241.903ms client    [2216.799, 2241.903] c8#39 get(a) -> {Value:6.36 Found:true OK:false}
+  2242.645ms propose   n1 t0 accepted=false idx=0 c2#35
+  2243.202ms propose   n2 t0 accepted=false idx=0 c6#37
+  2243.495ms deliver   n4->n1 App t3 prev=322 entries=0
+  2245.907ms propose   n3 t0 accepted=false idx=0 c1#36
+  2246.525ms deliver   n1->n4 AppResp t3 ok=true idx=322
+  2249.197ms propose   n2 t0 accepted=false idx=0 c4#27
+  2249.634ms propose   n5 t4 accepted=true idx=309 c8#40
+  2251.830ms deliver   n5->n2 App t4 prev=308 entries=1
+  2252.016ms propose   n4 t3 accepted=true idx=323 c2#35
+  2252.527ms propose   n5 t4 accepted=true idx=310 c1#36
+  2253.353ms deliver   n5->n3 App t4 prev=308 entries=1
+  2253.744ms commit    n2 t4 commit=308
+  2253.749ms commit    n3 t4 commit=308
+  2253.749ms propose   n3 t0 accepted=false idx=0 c3#32
+  2257.282ms deliver   n3->n5 AppResp t4 ok=true idx=309
+  2258.356ms deliver   n5->n3 App t4 prev=309 entries=1
+  2259.505ms propose   n5 t4 accepted=true idx=311 c6#37
+  2260.625ms deliver   n2->n5 AppResp t4 ok=true idx=309
+  2260.857ms propose   n5 t4 accepted=true idx=312 c3#32
+  2261.728ms deliver   n4->n1 App t3 prev=322 entries=1
+  2261.866ms propose   n2 t0 accepted=false idx=0 c7#42
+  2262.639ms propose   n5 t4 accepted=true idx=313 c4#27
+  2262.639ms commit    n5 t4 commit=309
+  2263.119ms deliver   n3->n5 AppResp t4 ok=true idx=310
+  2268.036ms client    [2244.097, 2268.036] c8#40 put(a, 8.40) -> {Value: Found:false OK:true}
+  2271.902ms deliver   n5->n3 App t4 prev=310 entries=3
+  2272.044ms deliver   n1->n4 AppResp t3 ok=true idx=323
+  2272.220ms commit    n3 t4 commit=309
+  2272.314ms deliver   n5->n2 App t4 prev=309 entries=4
+  2273.926ms propose   n5 t4 accepted=true idx=314 c8#41
+  2274.182ms commit    n2 t4 commit=309
+  2275.516ms propose   n5 t4 accepted=true idx=315 c5#40
+  2275.931ms propose   n5 t4 accepted=true idx=316 c7#42
+  2277.160ms deliver   n3->n5 AppResp t4 ok=true idx=313
+  2279.984ms deliver   n5->n3 App t4 prev=313 entries=3
+  2280.960ms deliver   n2->n5 AppResp t4 ok=true idx=313
+  2280.960ms commit    n5 t4 commit=313
+  2280.960ms snapshot  n5 t4 idx=313 taken
+  2281.276ms deliver   n5->n3 App t4 prev=310 entries=4
+  2284.031ms client    [1925.161, 2284.031] c1#36 put(c, 1.36) -> {Value: Found:false OK:true}
+  2284.480ms deliver   n3->n5 AppResp t4 ok=true idx=314
+  2285.556ms client    [1919.293, 2285.556] c4#27 put(b, 4.27) -> {Value: Found:false OK:true}
+  2285.799ms deliver   n3->n5 AppResp t4 ok=true idx=316
+  2286.189ms deliver   n5->n2 App t4 prev=313 entries=3
+  2287.794ms commit    n2 t4 commit=313
+  2287.794ms snapshot  n2 t4 idx=313 taken
+  2289.077ms client    [1918.720, 2289.077] c3#32 get(b) -> {Value:4.27 Found:true OK:false}
+  2289.804ms client    [1923.141, 2289.804] c6#37 get(c) -> {Value:1.36 Found:true OK:false}
+  2290.676ms deliver   n2->n5 AppResp t4 ok=true idx=316
+  2290.676ms commit    n5 t4 commit=316
+  2291.589ms deliver   n5->n3 App t4 prev=314 entries=2
+  2291.589ms commit    n3 t4 commit=313
+  2291.589ms snapshot  n3 t4 idx=313 taken
+  2293.169ms partition [[3 5 1 4] [2]]
+  2294.102ms propose   n5 t4 accepted=true idx=317 c4#28
+  2295.642ms deliver   n3->n5 AppResp t4 ok=true idx=316
+  2296.585ms client    [1942.069, 2296.585] c5#40 cas(b, 4.23 -> 5.40) -> {Value:4.27 Found:true OK:false}
+  2296.722ms client    [2270.541, 2296.722] c8#41 get(c) -> {Value:1.36 Found:true OK:false}
+  2297.509ms propose   n5 t4 accepted=true idx=318 c3#33
+  2298.185ms propose   n5 t4 accepted=true idx=319 c1#37
+  2300.455ms client    [1926.439, 2300.455] c7#42 put(b, 7.42) -> {Value: Found:false OK:true}
+  2302.170ms propose   n5 t4 accepted=true idx=320 c6#38
+  2303.867ms deliver   n5->n3 App t4 prev=316 entries=1
+  2304.417ms commit    n3 t4 commit=316
+  2305.512ms propose   n5 t4 accepted=true idx=321 c8#42
+  2306.853ms propose   n5 t4 accepted=true idx=322 c7#43
+  2308.223ms propose   n5 t4 accepted=true idx=323 c5#41
+  2308.947ms deliver   n3->n5 AppResp t4 ok=true idx=317
+  2318.175ms deliver   n5->n3 App t4 prev=317 entries=6
+  2325.037ms deliver   n5->n1 Snap t4 idx=313
+  2325.037ms VIOLATION log matching violated at 2325.037ms: n1 and n4 both hold term 3 at index 323 but differ before it

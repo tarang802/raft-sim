@@ -100,13 +100,10 @@ func TestMutationRegressions(t *testing.T) {
 
 // TestFuzzMutationScenarios: the targeted scenarios must not flag the
 // correct core, or catching a bug with them would prove nothing.
+// TestFuzzWithSnapshots does the same for SnapshotScenario.
 func TestFuzzMutationScenarios(t *testing.T) {
 	n := seedCount() / 4
 	for _, sc := range []func(int64) Scenario{Figure8Scenario, SplitVoteCrashScenario} {
-		for seed := int64(0); seed < int64(n); seed++ {
-			if out := sc(seed).Run(); out.Err != nil {
-				t.Fatalf("seed %d: %v\n%s", seed, out.Err, out.Sim.Trace())
-			}
-		}
+		eachSeed(t, n, func(seed int64) error { return healthy(sc(seed).Run()) })
 	}
 }

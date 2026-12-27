@@ -35,7 +35,13 @@ func applyOps(p *raft.Persistent, ops []raft.DiskOp) {
 		case raft.OpAppend:
 			p.Log = append(p.Log, op.Entries...)
 		case raft.OpTruncate:
-			p.Log = p.Log[:op.From-1]
+			p.Log = p.Log[:op.From-p.Snapshot.Index-1]
+		case raft.OpSnapshot:
+			var rest []raft.Entry
+			if last := p.Snapshot.Index + uint64(len(p.Log)); op.Keep && op.Snapshot.Index < last {
+				rest = append(rest, p.Log[op.Snapshot.Index-p.Snapshot.Index:]...)
+			}
+			p.Snapshot, p.Log = op.Snapshot, rest
 		}
 	}
 }

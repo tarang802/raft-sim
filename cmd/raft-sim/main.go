@@ -23,6 +23,7 @@ var scenarios = map[string]func(int64) sim.Scenario{
 	"default":    sim.DefaultScenario,
 	"figure8":    sim.Figure8Scenario,
 	"split-vote": sim.SplitVoteCrashScenario,
+	"snapshot":   sim.SnapshotScenario,
 }
 
 func scenarioNames() string {
@@ -140,6 +141,9 @@ func cmdRun(args []string) error {
 	fmt.Printf("\nseed %d, scenario %s, bugs %s: %.0fms simulated, %d steps, trace hash %016x\n",
 		*seed, c.scenario, sc.Config.Bugs, float64(s.Now())/1000, st.Steps, s.Trace().Hash())
 	fmt.Printf("messages: %d sent, %d delivered, %d dropped, %d duplicated\n", st.Sent, st.Delivered, st.Dropped, st.Duplicated)
+	if sc.Config.SnapshotEvery > 0 {
+		fmt.Printf("snapshots: %d taken, %d delivered to lagging nodes\n", st.Compacted, st.Installed)
+	}
 	counts := map[sim.Status]int{}
 	for _, op := range s.History() {
 		counts[op.Status]++

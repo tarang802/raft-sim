@@ -34,6 +34,8 @@ type Config struct {
 	DupRate                float64 // probability a message is delivered twice
 	FsyncMin, FsyncMax     Time    // per batch of disk writes, uniform; must be > 0
 
+	SnapshotEvery int // compact the log after applying this many entries; 0 never does
+
 	Bugs raft.Bug
 
 	TraceLimit int // events kept in the trace; 0 keeps everything
@@ -60,6 +62,8 @@ type Stats struct {
 	Delivered  int
 	Dropped    int
 	Duplicated int
+	Compacted  int // snapshots nodes took of their own state
+	Installed  int // snapshots delivered from a leader, duplicates included
 }
 
 // host is everything the simulator keeps per node: the pure core plus the
@@ -77,6 +81,8 @@ type host struct {
 	inflight      int  // outputs waiting to complete; they complete in order
 
 	applied   []raft.Entry
+	snapIndex uint64 // last snapshot taken or restored
+	appliedTo uint64
 	kv        *kvHost
 	proposing *request // the client request being stepped, if any
 }
@@ -152,7 +158,7 @@ func (s *Sim) boot(h *host, peers []raft.NodeID) {
 		Heartbeat: s.cfg.Heartbeat, MaxBatch: s.cfg.MaxBatch, Bugs: s.cfg.Bugs,
 	})
 	h.alive = true
-	h.applied = nil
+	h.applied, h.snapIndex, h.appliedTo = nil, 0, 0
 	h.kv = newKVHost()
 	h.diskBusyUntil = s.now
 	h.inflight = 0
@@ -206,7 +212,8 @@ func (s *Sim) host(id raft.NodeID) *host { return s.hosts[id-1] }
 func (s *Sim) Node(id raft.NodeID) *raft.Node { return s.host(id).core }
 func (s *Sim) Alive(id raft.NodeID) bool      { return s.host(id).alive }
 
-// Applied returns the entries node id has applied since it last started.
+// Applied returns the entries node id has applied since it last started or
+// restored a snapshot.
 func (s *Sim) Applied(id raft.NodeID) []raft.Entry { return s.host(id).applied }
 
 // Leader returns the live leader with the highest term, or None.
@@ -319,9 +326,13 @@ func (s *Sim) complete(h *host, out raft.Output, req request) {
 	if out.Proposal != nil && req.client > 0 {
 		s.clients.onProposal(s, h, req, out.Proposal)
 	}
+	if out.Restore != nil {
+		s.restore(h, *out.Restore)
+	}
 	if len(out.Apply) > 0 {
 		s.check.onApply(s, h, out.Apply)
 		h.applied = append(h.applied, out.Apply...)
+		h.appliedTo = out.Apply[len(out.Apply)-1].Index
 		s.applyKV(h, out.Apply)
 	}
 	if out.Commit > 0 {
@@ -329,7 +340,33 @@ func (s *Sim) complete(h *host, out raft.Output, req request) {
 	}
 	if len(out.Apply) > 0 {
 		s.record(TraceEvent{Kind: TrCommit, Node: h.id, Term: h.core.Term(), Index: out.Commit})
+		s.maybeCompact(h)
 	}
+}
+
+// maybeCompact serializes the state machine once enough entries have been
+// applied and hands the result to the core as its next event.
+func (s *Sim) maybeCompact(h *host) {
+	if s.cfg.SnapshotEvery == 0 || h.appliedTo < h.snapIndex+uint64(s.cfg.SnapshotEvery) {
+		return
+	}
+	index, data := h.appliedTo, h.kv.store.Snapshot()
+	h.snapIndex = index
+	s.stats.Compacted++
+	s.check.onSnapshot(s, h, index, data)
+	s.record(TraceEvent{Kind: TrSnapshot, Node: h.id, Term: h.core.Term(), Index: index, Text: "taken"})
+	s.At(s.now, s.onNode(h, h.incarnation, func() {
+		s.step(h, raft.Event{Type: raft.EvCompact, Index: index, Data: data})
+	}))
+}
+
+func (s *Sim) restore(h *host, snap raft.Snapshot) {
+	s.check.onSnapshot(s, h, snap.Index, snap.Data)
+	if err := h.kv.store.Restore(snap.Data); err != nil {
+		panic(fmt.Sprintf("n%d cannot restore snapshot %d: %v", h.id, snap.Index, err))
+	}
+	h.applied, h.snapIndex, h.appliedTo = nil, snap.Index, snap.Index
+	s.record(TraceEvent{Kind: TrSnapshot, Node: h.id, Term: h.core.Term(), Index: snap.Index, Text: "restored"})
 }
 
 // -- network ------------------------------------------------------------------
@@ -351,6 +388,10 @@ func (s *Sim) send(m raft.Message) {
 			ev := TraceEvent{Node: m.To, Peer: m.From, Msg: m.Type, Term: m.Term, Index: m.LogIndex, Count: len(m.Entries), Ok: m.Success}
 			if m.Type == raft.MsgAppResp || m.Type == raft.MsgVoteResp {
 				ev.Index = m.Index
+			}
+			if m.Type == raft.MsgSnap {
+				ev.Index = m.Snapshot.Index
+				s.stats.Installed++
 			}
 			// A partition that formed while the message was in flight still cuts it off.
 			if s.blocked[link{m.From, m.To}] {

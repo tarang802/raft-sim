@@ -10,9 +10,9 @@ type Mutation struct {
 	Within   int
 }
 
-// Mutations lists the four seeded bugs. Two are caught by the default
-// scenario within a few seeds. The other two need a rare interleaving, so
-// their scenarios make it likely:
+// Mutations lists the seeded bugs. Two are caught by the default scenario
+// within a few seeds. The others need a rare interleaving, or a feature the
+// default leaves off, so their scenarios make it likely:
 //
 //   - commit-prior-term (Figure 8) is only dangerous while an old-term
 //     entry sits on a majority without the new leader's no-op. Single-entry
@@ -22,12 +22,16 @@ type Mutation struct {
 //     persisting, then vote again in the same term. Three nodes, a narrow
 //     election timeout (so candidates collide) and constant crash/restart
 //     make that likely.
+//   - snapshot-keeps-suffix needs a deposed leader holding stranded entries
+//     to be so far behind that it is sent a snapshot. Compacting every few
+//     entries and isolating leaders does that.
 func Mutations() []Mutation {
 	return []Mutation{
 		{raft.BugCommitPriorTerm, Figure8Scenario, 500},
 		{raft.BugLateVotePersist, SplitVoteCrashScenario, 500},
 		{raft.BugSkipUpToDateCheck, DefaultScenario, 50},
 		{raft.BugNoTruncate, DefaultScenario, 50},
+		{raft.BugSnapshotKeepsSuffix, SnapshotScenario, 50},
 	}
 }
 
@@ -39,6 +43,17 @@ func Figure8Scenario(seed int64) Scenario {
 	sc.Nemesis.IntervalMin, sc.Nemesis.IntervalMax = 20*Millisecond, 150*Millisecond
 	sc.Nemesis.Pause = 0
 	sc.Nemesis.IsolateLeader, sc.Nemesis.Crash, sc.Nemesis.Restart = 5, 4, 5
+	sc.Workload.Clients = 8
+	sc.Workload.MaxOps = 300
+	return sc
+}
+
+// SnapshotScenario compacts the log every few entries, so nodes that fall
+// behind have to be caught up by snapshot.
+func SnapshotScenario(seed int64) Scenario {
+	sc := DefaultScenario(seed)
+	sc.Config.SnapshotEvery = 5
+	sc.Nemesis.IsolateLeader = 5
 	sc.Workload.Clients = 8
 	sc.Workload.MaxOps = 300
 	return sc
