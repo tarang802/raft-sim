@@ -11,4 +11,4 @@ Status: accepted
 - Each search has a step budget. A key that exceeds it is reported as "gave up", never as a pass, and the fuzz test fails if any seed gives up.
 - History length is bounded by the workload's `MaxOps`. Checker time against history length is in EXPERIMENTS.md.
 
-The search is tested against brute-force enumeration on thousands of small random histories. The optional Porcupine cross-check is not included, which keeps the module free of dependencies.
+The search is tested against brute-force enumeration on thousands of small random histories. It is also compared with Porcupine on simulated histories, both intact and with a read corrupted. That test lives in its own module, `crosscheck`, so the main module stays free of dependencies.

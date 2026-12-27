@@ -56,11 +56,11 @@ Default fault scenario, three keys, 20 seeds per row. Wall-clock time for the pe
 
 | ops | mean time | max time | mean steps | max steps |
 |---|---|---|---|---|
-| 50 | 0.17ms | 1.26ms | 104 | 268 |
-| 100 | 0.25ms | 2.32ms | 199 | 354 |
-| 200 | 0.62ms | 2.10ms | 444 | 1032 |
-| 400 | 3.09ms | 16.49ms | 966 | 1615 |
-| 800 | 5.81ms | 20.50ms | 2046 | 3245 |
+| 50 | 0.15ms | 1.00ms | 104 | 268 |
+| 100 | 0.16ms | 1.48ms | 199 | 354 |
+| 200 | 0.14ms | 1.10ms | 444 | 1032 |
+| 400 | 7.92ms | 144.54ms | 966 | 1615 |
+| 800 | 12.13ms | 158.22ms | 2046 | 3245 |
 
 ## Seeds needed to detect each mutation
 
@@ -72,3 +72,4 @@ Each bug is hunted from five starting seeds (0, 10000, 20000, 30000, 40000) with
 | late-vote-persist | split-vote | 500 | [61 119 98 171 95] | 108.8 | election safety |
 | skip-up-to-date-check | default | 50 | [2 6 1 1 3] | 2.6 | leader completeness |
 | no-truncate | default | 50 | [3 1 1 2 1] | 1.6 | log matching |
+| snapshot-keeps-suffix | snapshot | 50 | [14 2 44 3 14] | 15.4 | log matching |
