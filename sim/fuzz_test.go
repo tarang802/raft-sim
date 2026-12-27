@@ -1,7 +1,12 @@
 package sim
 
 import (
+	"errors"
 	"flag"
+	"fmt"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/tarang802/raft-sim/kv"
@@ -21,31 +26,73 @@ func seedCount() int {
 // linearizable across thousands of seeds of crashes, partitions, pauses,
 // loss and duplication. The cluster must also recover once the nemesis stops.
 func TestFuzzCorrectCore(t *testing.T) {
-	gaveUp := 0
-	for seed := int64(0); seed < int64(seedCount()); seed++ {
+	eachSeed(t, seedCount(), func(seed int64) error {
 		out := DefaultScenario(seed).Run()
-		if out.Err != nil {
-			t.Fatalf("seed %d: %v\n%s", seed, out.Err, out.Sim.Trace())
+		if err := healthy(out); err != nil {
+			return err
 		}
-		if out.Lin.GaveUp {
-			gaveUp++
-		}
-		s := out.Sim
-		if s.Leader() == raft.None {
-			t.Fatalf("seed %d: no leader %v after the nemesis stopped", seed, s.Now()-DefaultNemesis().Until)
-		}
-		ok := 0
-		for _, op := range s.History() {
+		history, ok := out.Sim.History(), 0
+		for _, op := range history {
 			if op.Status == OK && op.Call > DefaultNemesis().Until {
 				ok++
 			}
 		}
-		if ok == 0 && len(s.History()) < DefaultWorkload().MaxOps {
-			t.Fatalf("seed %d: no operation succeeded after the nemesis stopped", seed)
+		if ok == 0 && len(history) < DefaultWorkload().MaxOps {
+			return errors.New("no operation succeeded after the nemesis stopped")
 		}
+		return nil
+	})
+}
+
+// healthy reports why a finished run is not acceptable for the correct core.
+func healthy(out Outcome) error {
+	switch {
+	case out.Err != nil:
+		return fmt.Errorf("%v\n%s", out.Err, out.Sim.Trace())
+	case out.Lin.GaveUp:
+		return errors.New("linearizability search gave up")
+	case out.Sim.Leader() == raft.None:
+		return errors.New("no leader after the nemesis stopped")
 	}
-	if gaveUp > 0 {
-		t.Errorf("linearizability search gave up on %d seeds", gaveUp)
+	return nil
+}
+
+// eachSeed runs f for seeds 0..n-1 on every core and reports the lowest one
+// that failed. Seeds share nothing, so running them together changes no result.
+func eachSeed(t *testing.T, n int, f func(seed int64) error) {
+	t.Helper()
+	var (
+		wg   sync.WaitGroup
+		next atomic.Int64
+		mu   sync.Mutex
+		bad  = int64(-1)
+		why  error
+	)
+	for w := 0; w < runtime.GOMAXPROCS(0); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				seed := next.Add(1) - 1
+				mu.Lock()
+				stop := bad >= 0
+				mu.Unlock()
+				if stop || seed >= int64(n) {
+					return
+				}
+				if err := f(seed); err != nil {
+					mu.Lock()
+					if bad < 0 || seed < bad {
+						bad, why = seed, err
+					}
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if bad >= 0 {
+		t.Fatalf("seed %d: %v", bad, why)
 	}
 }
 
