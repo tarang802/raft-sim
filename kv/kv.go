@@ -5,6 +5,7 @@ package kv
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -147,6 +148,47 @@ func (s *Store) Apply(c Command) (res Result, fresh bool) {
 	s.sessions[c.Client] = session{c.Seq, res}
 	s.Applied++
 	return res, true
+}
+
+type savedSession struct {
+	Seq    uint64
+	Result Result
+}
+
+type savedState struct {
+	Data     map[string]string
+	Sessions map[int]savedSession
+}
+
+// Snapshot serializes the state, sessions included: without them a retry
+// arriving after a restore would run twice. Equal states serialize to equal
+// bytes (encoding/json sorts map keys).
+func (s *Store) Snapshot() []byte {
+	st := savedState{Data: s.data, Sessions: make(map[int]savedSession, len(s.sessions))}
+	for id, sess := range s.sessions {
+		st.Sessions[id] = savedSession{sess.seq, sess.result}
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		panic(err) // plain strings and integers always marshal
+	}
+	return b
+}
+
+// Restore replaces the state with a snapshot's.
+func (s *Store) Restore(b []byte) error {
+	var st savedState
+	if err := json.Unmarshal(b, &st); err != nil {
+		return err
+	}
+	s.data, s.sessions = map[string]string{}, map[int]session{}
+	for k, v := range st.Data {
+		s.data[k] = v
+	}
+	for id, sess := range st.Sessions {
+		s.sessions[id] = session{sess.Seq, sess.Result}
+	}
+	return nil
 }
 
 // Get reads a key directly, for tests.

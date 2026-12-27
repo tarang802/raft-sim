@@ -61,3 +61,26 @@ func TestRetriedCommandAppliesOnce(t *testing.T) {
 		t.Fatal("stale command took effect")
 	}
 }
+
+func TestSnapshotKeepsSessions(t *testing.T) {
+	s := NewStore()
+	put := Command{Client: 1, Seq: 1, Op: Put, Key: "x", Value: "a"}
+	cas := Command{Client: 2, Seq: 1, Op: CAS, Key: "x", Expect: "a", Value: "b"}
+	s.Apply(put)
+	first, _ := s.Apply(cas)
+
+	r := NewStore()
+	r.Apply(Command{Client: 9, Seq: 9, Op: Put, Key: "leftover", Value: "z"})
+	if err := r.Restore(s.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.Get("leftover"); ok {
+		t.Fatal("restore kept old state")
+	}
+	if again, fresh := r.Apply(cas); fresh || again != first {
+		t.Fatalf("retry after restore: %+v fresh=%v, want the original %+v", again, fresh, first)
+	}
+	if string(r.Snapshot()) != string(s.Snapshot()) {
+		t.Fatal("equal states serialized differently")
+	}
+}
