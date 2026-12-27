@@ -20,6 +20,9 @@ const (
 	BugSkipUpToDateCheck
 	// BugNoTruncate keeps conflicting follower entries instead of deleting them.
 	BugNoTruncate
+	// BugSnapshotKeepsSuffix keeps the log after an installed snapshot even
+	// when it conflicts with the snapshot.
+	BugSnapshotKeepsSuffix
 )
 
 var bugNames = []struct {
@@ -30,6 +33,7 @@ var bugNames = []struct {
 	{BugLateVotePersist, "late-vote-persist"},
 	{BugSkipUpToDateCheck, "skip-up-to-date-check"},
 	{BugNoTruncate, "no-truncate"},
+	{BugSnapshotKeepsSuffix, "snapshot-keeps-suffix"},
 }
 
 // AllBugs lists every bug, one per value.

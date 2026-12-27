@@ -28,10 +28,20 @@ type HardState struct {
 	Vote NodeID
 }
 
-// Persistent is everything a node recovers from its disk after a crash.
+// Snapshot replaces the log up to and including Index with the state machine's
+// serialized state (section 7). A zero Index means there is none.
+type Snapshot struct {
+	Index uint64
+	Term  uint64 // term of the entry at Index
+	Data  []byte
+}
+
+// Persistent is everything a node recovers from its disk after a crash. Log
+// starts right after the snapshot.
 type Persistent struct {
 	HardState
-	Log []Entry
+	Snapshot Snapshot
+	Log      []Entry
 }
 
 type MsgType uint8
@@ -41,6 +51,7 @@ const (
 	MsgVoteResp
 	MsgApp
 	MsgAppResp
+	MsgSnap // InstallSnapshot; answered with MsgAppResp
 )
 
 func (t MsgType) String() string {
@@ -53,6 +64,8 @@ func (t MsgType) String() string {
 		return "App"
 	case MsgAppResp:
 		return "AppResp"
+	case MsgSnap:
+		return "Snap"
 	}
 	return fmt.Sprintf("MsgType(%d)", t)
 }
@@ -75,6 +88,8 @@ type Message struct {
 	// MsgAppResp: on success, the highest index known to match the leader.
 	// On failure, a hint: the leader should retry from Index+1.
 	Index uint64
+
+	Snapshot *Snapshot // MsgSnap
 }
 
 type EventType uint8
@@ -91,12 +106,16 @@ const (
 	// EvRestart boots the node from State, as recovered from its disk. It
 	// must be the first event a node sees.
 	EvRestart
+	// EvCompact tells the node its state machine was serialized as Data after
+	// applying Index, so the log up to there can go.
+	EvCompact
 )
 
 type Event struct {
 	Type  EventType
 	Msg   Message
 	Data  []byte
+	Index uint64 // EvCompact
 	State Persistent
 }
 
@@ -106,6 +125,9 @@ const (
 	OpHardState DiskOpType = iota + 1
 	OpAppend
 	OpTruncate // delete the entry at From and everything after it
+	// OpSnapshot stores Snapshot and drops the log it covers. The rest of the
+	// log is dropped too unless Keep is set.
+	OpSnapshot
 )
 
 type DiskOp struct {
@@ -113,6 +135,8 @@ type DiskOp struct {
 	HardState HardState
 	Entries   []Entry
 	From      uint64
+	Snapshot  Snapshot
+	Keep      bool
 }
 
 // TimerRange asks the host to fire EvElectionTimeout after a delay drawn
@@ -134,8 +158,9 @@ type ProposalResult struct {
 type Output struct {
 	Persist  []DiskOp
 	Messages []Message
-	Apply    []Entry // newly committed entries, in log order
-	Commit   uint64  // commit index after the step
+	Restore  *Snapshot // reset the state machine to this before Apply
+	Apply    []Entry   // newly committed entries, in log order
+	Commit   uint64    // commit index after the step
 
 	ResetElection *TimerRange
 	Heartbeat     bool // fire EvHeartbeat after Config.Heartbeat

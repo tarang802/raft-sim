@@ -10,7 +10,8 @@ type Node struct {
 	// Persistent state (Figure 2).
 	term uint64
 	vote NodeID
-	log  []Entry
+	snap Snapshot
+	log  []Entry // entries after snap.Index
 
 	// Volatile state.
 	role    Role
@@ -50,9 +51,12 @@ func (n *Node) Term() uint64      { return n.term }
 func (n *Node) Vote() NodeID      { return n.vote }
 func (n *Node) Leader() NodeID    { return n.leader }
 func (n *Node) Commit() uint64    { return n.commit }
-func (n *Node) LastIndex() uint64 { return uint64(len(n.log)) }
+func (n *Node) LastIndex() uint64 { return n.snap.Index + uint64(len(n.log)) }
 
-// Log returns the node's log. Callers must not modify it.
+// Snapshot returns the snapshot the log starts after.
+func (n *Node) Snapshot() Snapshot { return n.snap }
+
+// Log returns the entries after the snapshot. Callers must not modify it.
 func (n *Node) Log() []Entry { return n.log }
 
 func (n *Node) majority() int { return (len(n.peers)+1)/2 + 1 }
@@ -60,10 +64,13 @@ func (n *Node) majority() int { return (len(n.peers)+1)/2 + 1 }
 func (n *Node) lastTerm() uint64 { return n.termAt(n.LastIndex()) }
 
 func (n *Node) termAt(i uint64) uint64 {
-	if i == 0 || i > n.LastIndex() {
+	if i == n.snap.Index {
+		return n.snap.Term
+	}
+	if i < n.snap.Index || i > n.LastIndex() {
 		return 0
 	}
-	return n.log[i-1].Term
+	return n.log[i-n.snap.Index-1].Term
 }
 
 // Step processes one event and returns what the host must do about it.
@@ -82,6 +89,8 @@ func (n *Node) Step(ev Event) Output {
 		n.heartbeat()
 	case EvPropose:
 		n.propose(ev.Data)
+	case EvCompact:
+		n.compact(ev.Index, ev.Data)
 	case EvMessage:
 		n.step(ev.Msg)
 	}
@@ -91,9 +100,13 @@ func (n *Node) Step(ev Event) Output {
 
 func (n *Node) restart(s Persistent) {
 	n.term, n.vote = s.Term, s.Vote
+	n.snap = s.Snapshot
 	n.log = append([]Entry(nil), s.Log...)
 	n.role, n.leader = Follower, None
-	n.commit, n.applied = 0, 0
+	n.commit, n.applied = n.snap.Index, n.snap.Index
+	if n.snap.Index > 0 {
+		n.restore()
+	}
 	n.votes, n.next, n.match = nil, nil, nil
 	n.deferredHardState = false
 	n.resetElectionTimer()
@@ -232,9 +245,14 @@ func (n *Node) propose(data []byte) {
 
 func (n *Node) sendAppend(p NodeID) {
 	prev := n.next[p] - 1
+	if prev < n.snap.Index { // the entries it needs are compacted away
+		snap := n.snap
+		n.send(Message{Type: MsgSnap, To: p, Snapshot: &snap})
+		return
+	}
 	end := min(n.LastIndex(), prev+uint64(n.cfg.MaxBatch))
 	// Copy: this log's backing array is reused if the node later truncates it.
-	entries := append([]Entry(nil), n.log[prev:end]...)
+	entries := append([]Entry(nil), n.log[prev-n.snap.Index:end-n.snap.Index]...)
 	n.send(Message{Type: MsgApp, To: p, LogIndex: prev, LogTerm: n.termAt(prev), Entries: entries, Commit: n.commit})
 }
 
@@ -249,14 +267,15 @@ func (n *Node) handleApp(m Message) {
 	n.leader = m.From
 	n.resetElectionTimer()
 
+	// Everything a snapshot covers is committed, so it matches the leader's log.
 	prev := m.LogIndex
-	if prev > n.LastIndex() || n.termAt(prev) != m.LogTerm {
+	if prev > n.LastIndex() || (prev >= n.snap.Index && n.termAt(prev) != m.LogTerm) {
 		// The hint lets the leader skip a whole conflicting term per round trip.
 		hint := n.LastIndex()
 		if prev <= n.LastIndex() {
 			conflict := n.termAt(prev)
 			hint = prev - 1
-			for hint > 0 && n.termAt(hint) == conflict {
+			for hint > n.snap.Index && n.termAt(hint) == conflict {
 				hint--
 			}
 		}
@@ -267,6 +286,9 @@ func (n *Node) handleApp(m Message) {
 	// Section 5.3, step 3: truncate only at a real conflict. A stale,
 	// reordered AppendEntries must not erase entries a newer one added.
 	for i, e := range m.Entries {
+		if e.Index <= n.snap.Index {
+			continue
+		}
 		if e.Index <= n.LastIndex() {
 			if n.termAt(e.Index) == e.Term {
 				continue
@@ -274,7 +296,7 @@ func (n *Node) handleApp(m Message) {
 			if n.cfg.Bugs.Has(BugNoTruncate) {
 				continue
 			}
-			n.log = n.log[:e.Index-1]
+			n.log = n.log[:e.Index-n.snap.Index-1]
 			n.out.Persist = append(n.out.Persist, DiskOp{Type: OpTruncate, From: e.Index})
 		}
 		if e.Index == n.LastIndex()+1 {
@@ -334,14 +356,14 @@ func (n *Node) maybeCommit() {
 func (n *Node) applyCommitted() {
 	for n.applied < n.commit {
 		n.applied++
-		n.out.Apply = append(n.out.Apply, n.log[n.applied-1])
+		n.out.Apply = append(n.out.Apply, n.log[n.applied-n.snap.Index-1])
 	}
 }
 
 func (n *Node) step(m Message) {
 	if m.Term > n.term {
 		leader := None
-		if m.Type == MsgApp {
+		if m.Type == MsgApp || m.Type == MsgSnap {
 			leader = m.From
 		}
 		n.becomeFollower(m.Term, leader)
@@ -355,5 +377,57 @@ func (n *Node) step(m Message) {
 		n.handleApp(m)
 	case MsgAppResp:
 		n.handleAppResp(m)
+	case MsgSnap:
+		n.handleSnap(m)
 	}
+}
+
+// -- snapshots ----------------------------------------------------------------
+
+// compact drops the log up to index, which the state machine has applied.
+func (n *Node) compact(index uint64, data []byte) {
+	if index <= n.snap.Index || index > n.applied {
+		return // a newer snapshot got here first
+	}
+	n.setSnapshot(Snapshot{Index: index, Term: n.termAt(index), Data: data}, true)
+}
+
+func (n *Node) setSnapshot(s Snapshot, keep bool) {
+	var rest []Entry
+	if keep && s.Index < n.LastIndex() {
+		rest = append(rest, n.log[s.Index-n.snap.Index:]...)
+	}
+	n.snap, n.log = s, rest
+	n.out.Persist = append(n.out.Persist, DiskOp{Type: OpSnapshot, Snapshot: s, Keep: keep})
+}
+
+func (n *Node) restore() {
+	s := n.snap
+	n.out.Restore = &s
+}
+
+// handleSnap is the receiver side of InstallSnapshot (Figure 13), with the
+// whole snapshot in one message.
+func (n *Node) handleSnap(m Message) {
+	if m.Term < n.term {
+		n.send(Message{Type: MsgAppResp, To: m.From})
+		return
+	}
+	if n.role != Follower {
+		n.becomeFollower(m.Term, m.From)
+	}
+	n.leader = m.From
+	n.resetElectionTimer()
+
+	s := *m.Snapshot
+	if s.Index > n.commit {
+		// Step 6: entries after the snapshot survive only if the log agrees
+		// with it at its last index.
+		keep := n.termAt(s.Index) == s.Term || n.cfg.Bugs.Has(BugSnapshotKeepsSuffix)
+		n.setSnapshot(s, keep)
+		n.commit, n.applied = s.Index, s.Index
+		n.restore()
+	}
+	// Whatever is committed here, the leader of this term has too.
+	n.send(Message{Type: MsgAppResp, To: m.From, Success: true, Index: n.commit})
 }
